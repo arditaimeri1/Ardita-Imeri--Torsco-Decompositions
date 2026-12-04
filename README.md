@@ -51,4 +51,7 @@ python submission_hard.py
 
 ## Burimi
 
-Repo zyrtare e sfidës: https://github.com/esa/SpOC3
+Projekti bazohet në sfidën zyrtare të ESA-së:
+
+- GitHub: https://github.com/esa/SpOC3
+- Eventi: SpOC 3 – GECCO 2024
