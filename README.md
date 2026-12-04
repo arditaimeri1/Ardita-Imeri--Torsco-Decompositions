@@ -18,11 +18,11 @@ Mund të dorëzohen deri në 20 vektorë për çdo graf. Cilësia e tyre matet m
 
 Të gjitha rezultatet janë verifikuar me vlerësuesin zyrtar `esa_evaluator.py`.
 
-| Grafi | Problemi | Kulme / skaje | -HV | Top score |
+| Grafi | Problemi | Kulme / skaje | -HV | 
 |---|---|---|---|---|
-| easy | `small-graph` | 1357 / 2 280 | **-1 828 612** | -1 829 919 |
-| medium | `medium-graph` | 1399 / 13 799 | **-1 624 683** | – |
-| hard | `large-graph` | 2426 / 253 895 | **-5 421 930** | -5 493 062 |
+| easy | `small-graph` | 1357 / 2 280 | **-1 828 612**
+| medium | `medium-graph` | 1399 / 13 799 | **-1 624 683**
+| hard | `large-graph` | 2426 / 253 895 | **-5 421 930** 
 
 ## Qasja për secilin graf
 
