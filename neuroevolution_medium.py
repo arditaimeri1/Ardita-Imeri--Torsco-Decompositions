@@ -12,18 +12,17 @@ import esa_evaluator as official
 # KONFIGURIMI
 # =========================================================
 GRAPH_FILE = "data/spoc3/torso/medium.gr"
-BASELINE_FILE = "baseline_medium.txt"
-OUTPUT_FILE = "pareto_medium.txt"
-BEST_OUTPUT_FILE = "best_medium.txt"  # nje x perfaqesuese
+BASELINE_FILE = "results/baseline_medium.txt"
+OUTPUT_FILE = "results/pareto_medium.txt"
+BEST_OUTPUT_FILE = "results/best_medium.txt"  # nje x perfaqesuese
 EXTRA_SEED_FILES = []   # p.sh. ["me_e_mira_neuroevolution_v2_large.txt"]
 
-POPULATION_SIZE = 12
+POPULATION_SIZE = 20
 CHILDREN_PER_GENERATION = 8
-RESTARTS_PER_GENOME = 3
-MAX_DEGREE_CUTOFF = 60
+RESTARTS_PER_GENOME = 1
 MAX_OFFICIAL_POINTS = 6
-TIME_BUDGET_SECONDS = 1800
-POLISH_SECONDS = 300
+TIME_BUDGET_SECONDS = 28800
+POLISH_SECONDS = 1800
 POLISH_WINDOW = 30
 RANDOM_SEED = 1
 QUICK_TEST = False
@@ -51,16 +50,34 @@ except NameError:
     BASE_DIR = os.getcwd()
 
 
+# Te gjitha rezultatet dhe seed-at ruhen/kërkohen brenda folderit results.
+RESULTS_DIR = os.path.join(BASE_DIR, "results")
+os.makedirs(RESULTS_DIR, exist_ok=True)
+
+
 def find_file(name):
-    for folder in (BASE_DIR, os.getcwd()):
-        candidate = os.path.join(folder, name)
+    # Nëse jepet path absolut, përdore direkt.
+    if os.path.isabs(name) and os.path.exists(name):
+        return name
+
+    # Së pari kërko te results (seed-at janë aty), pastaj në root.
+    candidates = [
+        os.path.join(RESULTS_DIR, os.path.basename(name)),
+        os.path.join(BASE_DIR, name),
+        os.path.join(os.getcwd(), name),
+        os.path.join(os.getcwd(), "results", os.path.basename(name)),
+    ]
+
+    for candidate in candidates:
         if os.path.exists(candidate):
             return candidate
     return None
 
 
 def out_path(name):
-    return os.path.join(BASE_DIR, name)
+    # Gjithmonë ruaji output-et në results, pa krijuar results/results.
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+    return os.path.join(RESULTS_DIR, os.path.basename(name))
 
 
 # =========================================================
@@ -273,8 +290,7 @@ def degrees_of_permutation(original_graph, permutation):
     return degrees
 
 
-def neural_ordering(original_graph, genome, tie_break, rng=None, grasp_k=1,
-                    cutoff=MAX_DEGREE_CUTOFF):
+def neural_ordering(original_graph, genome, tie_break, rng=None, grasp_k=1):
     graph = copy_graph(original_graph)
     n = len(graph)
     features = {v: vertex_features(graph, v, n) for v in graph}
@@ -292,9 +308,9 @@ def neural_ordering(original_graph, genome, tie_break, rng=None, grasp_k=1,
             vertex = min(graph, key=key)
 
         neighbors = eliminate_vertex(graph, vertex)
-        if len(neighbors) > cutoff:
-            return None, None
 
+        # Nuk vendosim cutoff artificial për width-in.
+        # Kufiri zyrtar kontrollohet nga evaluatori (max_tw=500).
         degrees.append(len(neighbors))
         permutation.append(vertex)
         del scores[vertex]
@@ -502,6 +518,7 @@ def neuroevolution(graph, seed_archive, state, time_budget, seed=RANDOM_SEED):
     print("\nDuke vleresuar popullaten fillestare...", flush=True)
     population = []
     for index, genome in enumerate(genomes):
+        
         individual = evaluate_genome(graph, genome, tie_break, rng, RESTARTS_PER_GENOME)
         population.append(individual)
         archive = pareto_filter(archive + individual["point_items"])
@@ -512,7 +529,7 @@ def neuroevolution(graph, seed_archive, state, time_budget, seed=RANDOM_SEED):
                 f"-HV(individi)={population_score([individual]):.0f}"
             )
         else:
-            own = f"u ndal (width > {MAX_DEGREE_CUTOFF})"
+            own = "nuk prodhoi pika zyrtare"
         print(
             f"Individi {index + 1}: {own}, -HV(arkivi)={archive_score(archive):.0f}, "
             f"Koha={individual['seconds']:.1f}s",
@@ -722,6 +739,8 @@ if __name__ == "__main__":
     print(f"  Edges            : {edge_count}")
     print(f"  Working folder   : {BASE_DIR}")
     print(f"  Evaluator        : Official evaluator")
+    print(f"  Parametrat       : POP={POPULATION_SIZE}, RESTARTS={RESTARTS_PER_GENOME}, "
+      f"BUDGET={TIME_BUDGET_SECONDS}, POLISH={POLISH_SECONDS}, QUICK={QUICK_TEST}")
     print("=" * 50)
 
     kernel = copy_graph(graph)

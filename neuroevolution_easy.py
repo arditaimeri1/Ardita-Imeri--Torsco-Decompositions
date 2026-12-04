@@ -1,4 +1,5 @@
 import heapq
+import json
 import math
 import os
 import random
@@ -14,32 +15,39 @@ import esa_evaluator as official
 GRAPH_FILE = "data/spoc3/torso/easy.gr"
 BASELINE_FILE = "baseline_easy.txt"
 OUTPUT_FILE = "pareto_easy.txt"
-BEST_OUTPUT_FILE = "best_easy.txt"  # nje x perfaqesuese
-EXTRA_SEED_FILES = []   # p.sh. ["me_e_mira_neuroevolution_v2_large.txt"]
+BEST_OUTPUT_FILE = "best_easy.txt"
+SUBMISSION_FILE = "submission_easy.json"
+PROBLEM = "small-graph"          # kontrollo emrin ne faqen e konkursit
+CHALLENGE = "spoc-3-torso-decompositions"
+MAX_SOLUTIONS = 20
+EXTRA_SEED_FILES = []
 
-POPULATION_SIZE = 12
-CHILDREN_PER_GENERATION = 8
+# Koha
+TOTAL_SECONDS = 7 * 3600          # sa zgjat gjithe ekzekutimi
+NE_CYCLE_SECONDS = 30 * 60        # neuroevolution per cikel
+POLISH_CYCLE_SECONDS = 60 * 60    # polish per cikel
+RANDOM_SEED = 5
+
+# Neuroevolution
+POPULATION_SIZE = 14
+CHILDREN_PER_GENERATION = 12
 RESTARTS_PER_GENOME = 3
-MAX_DEGREE_CUTOFF = 60
-MAX_OFFICIAL_POINTS = 12
-TIME_BUDGET_SECONDS = 1800
-POLISH_SECONDS = 600
-POLISH_WINDOW = 30
-RANDOM_SEED = 1
-QUICK_TEST = False
-
-if QUICK_TEST:
-    POPULATION_SIZE = 20
-    CHILDREN_PER_GENERATION = 8
-    RESTARTS_PER_GENOME = 6
-    MAX_OFFICIAL_POINTS = 12
-    TIME_BUDGET_SECONDS = 120
-    POLISH_SECONDS = 1800
-
+MAX_OFFICIAL_POINTS = 60
+MAX_DEGREE_CUTOFF = 100
 INPUTS = 4
 HIDDEN = 6
-MUTATION_RATE = 0.12
-MUTATION_SIGMA = 0.18
+MUTATION_RATE = 0.25
+MUTATION_SIGMA = 0.35
+
+POLISH_WINDOWS = [3, 10, 30, 100]
+
+QUICK_TEST = False
+if QUICK_TEST:
+    TOTAL_SECONDS = 600
+    NE_CYCLE_SECONDS = 120
+    POLISH_CYCLE_SECONDS = 120
+    POPULATION_SIZE = 8
+    CHILDREN_PER_GENERATION = 4
 
 
 # =========================================================
@@ -67,12 +75,14 @@ def out_path(name):
 # EVALUATORI ZYRTAR: f DHE HYPERVOLUME
 # =========================================================
 _fitness_cache = {}
+CACHE_LIMIT = 20000
 
 
 def official_point(permutation, t):
-    """(f, t) nga evaluatori zyrtar. Rezultatet ruhen ne cache."""
     key = (tuple(permutation), t)
     if key not in _fitness_cache:
+        if len(_fitness_cache) > CACHE_LIMIT:
+            _fitness_cache.clear()
         x = [int(v) for v in permutation] + [int(t)]
         result = official.udp.fitness(official.np.asarray(x, dtype=official.np.int32))
         _fitness_cache[key] = (int(result[0]), int(result[1]))
@@ -80,7 +90,6 @@ def official_point(permutation, t):
 
 
 def hv_official(points):
-    """-HV nga official.combine_scores; sa me negativ, aq me mire."""
     points = sorted(set(tuple(p) for p in points))
     if not points:
         return 0.0
@@ -105,7 +114,6 @@ def archive_score(archive):
 
 
 def pareto_filter(items):
-    """Mban pikat jo-te-dominuara (f, t) te kthyera nga evaluatori zyrtar."""
     ordered = sorted(items, key=lambda it: (it["objectives"][1], it["objectives"][0]))
     result = []
     best_f = None
@@ -129,6 +137,19 @@ def choose_representative(archive):
     return best[1]
 
 
+def select_best(archive, k):
+    """Mban k pikat me te mira per HV (heq ate me kontributin me te vogel)."""
+    chosen = list(archive)
+    while len(chosen) > k:
+        full = archive_score(chosen)
+        worst = min(
+            range(len(chosen)),
+            key=lambda i: archive_score(chosen[:i] + chosen[i + 1:]) - full,
+        )
+        chosen.pop(worst)
+    return chosen
+
+
 # =========================================================
 # PROPOZIMI I T-VE
 # =========================================================
@@ -148,7 +169,6 @@ def staircase(degrees, max_tw):
 
 
 def choose_cutpoints(proposals, n, k):
-    """Zgjedh deri ne k vlera t me kontributin me te madh te pritshem."""
     if len(proposals) <= k:
         return [t for _, t in proposals]
 
@@ -162,11 +182,25 @@ def choose_cutpoints(proposals, n, k):
     return [t for _, t in gains[:k]]
 
 
-def official_items(permutation, degrees):
-    """Pyet evaluatorin zyrtar per t-te e propozuara; kthen pikat zyrtare."""
+def official_items(permutation, degrees, screen_archive=None):
+    """
+    Pyet evaluatorin zyrtar per t-te e propozuara. Nese jepet screen_archive
+    (vetem pasi polish-i ka verifikuar qe f zyrtar = max(degrees[t:])),
+    anashkalohen propozimet qe arkivi i ka tashme te dominuara.
+    """
     n = len(permutation)
     max_tw = official.udp.max_tw
     proposals = staircase(degrees, max_tw)
+
+    if screen_archive:
+        pts = [it["objectives"] for it in screen_archive]
+        proposals = [
+            (w, t) for w, t in proposals
+            if not any(af <= w and at <= t for af, at in pts)
+        ]
+        if not proposals:
+            return []
+
     items = []
     for t in choose_cutpoints(proposals, n, MAX_OFFICIAL_POINTS):
         f, returned_t = official_point(permutation, t)
@@ -182,10 +216,6 @@ def network_genome_size():
     return INPUTS * HIDDEN + HIDDEN + HIDDEN + 1
 
 
-def random_genome(rng):
-    return [rng.gauss(0, 0.5) for _ in range(network_genome_size())]
-
-
 def heuristic_genome(w_degree, w_fill, w_ratio, w_avg):
     genome = [0.0] * network_genome_size()
     w2_start = INPUTS * HIDDEN + HIDDEN
@@ -194,6 +224,17 @@ def heuristic_genome(w_degree, w_fill, w_ratio, w_avg):
     for j, weight in enumerate([w_degree, w_fill, w_ratio, w_avg]):
         genome[w2_start + j] = weight
     return genome
+
+
+def random_genome(rng):
+    base = rng.choice([
+        heuristic_genome(2.0, 0.0, 0.0, 0.0),
+        heuristic_genome(0.0, 2.0, 0.0, 0.0),
+        heuristic_genome(1.0, 1.0, 0.0, 0.0),
+        heuristic_genome(0.5, 1.0, 1.0, 0.0),
+        heuristic_genome(1.0, 1.0, 0.0, 0.5),
+    ])
+    return [w + rng.gauss(0, 0.3) for w in base]
 
 
 def neural_score(features, genome):
@@ -265,7 +306,6 @@ def eliminate_vertex(graph, vertex):
 
 
 def degrees_of_permutation(original_graph, permutation):
-    """Shkallet e eliminimit per nje permutation te dhene (vetem per propozim t-sh)."""
     graph = copy_graph(original_graph)
     degrees = []
     for vertex in permutation:
@@ -273,8 +313,7 @@ def degrees_of_permutation(original_graph, permutation):
     return degrees
 
 
-def neural_ordering(original_graph, genome, tie_break, rng=None, grasp_k=1,
-                    cutoff=MAX_DEGREE_CUTOFF):
+def neural_ordering(original_graph, genome, tie_break, rng=None, grasp_k=1):
     graph = copy_graph(original_graph)
     n = len(graph)
     features = {v: vertex_features(graph, v, n) for v in graph}
@@ -291,9 +330,10 @@ def neural_ordering(original_graph, genome, tie_break, rng=None, grasp_k=1,
         else:
             vertex = min(graph, key=key)
 
-        neighbors = eliminate_vertex(graph, vertex)
-        if len(neighbors) > cutoff:
+        if len(graph[vertex]) > MAX_DEGREE_CUTOFF:
             return None, None
+
+        neighbors = eliminate_vertex(graph, vertex)
 
         degrees.append(len(neighbors))
         permutation.append(vertex)
@@ -406,12 +446,23 @@ def save_solutions(filename, items):
             file.write(" ".join(map(str, item["x"])) + "\n")
 
 
+def save_submission(items):
+    submission = [{
+        "decisionVector": [item["x"] for item in items],
+        "problem": PROBLEM,
+        "challenge": CHALLENGE,
+    }]
+    with open(out_path(SUBMISSION_FILE), "w", encoding="utf-8") as file:
+        json.dump(submission, file)
+
+
 def checkpoint(archive, state):
     score = archive_score(archive)
     if score < state["best"] - 1e-9:
         state["best"] = score
         save_solutions(out_path(OUTPUT_FILE), archive)
         save_solutions(out_path(BEST_OUTPUT_FILE), [choose_representative(archive)])
+        save_submission(select_best(archive, MAX_SOLUTIONS))
         print(
             f"   >> arkivi u permiresua: -HV(zyrtar)={score:.0f}, "
             f"pika={len(archive)} (ruajtur)",
@@ -481,7 +532,7 @@ def load_seed_items(graph):
 # =========================================================
 # NEUROEVOLUTION
 # =========================================================
-def neuroevolution(graph, seed_archive, state, time_budget, seed=RANDOM_SEED):
+def neuroevolution(graph, seed_archive, state, time_budget, seed):
     rng = random.Random(seed)
     tie_rng = random.Random(0)
     tie_break = {v: tie_rng.random() for v in graph}
@@ -490,8 +541,8 @@ def neuroevolution(graph, seed_archive, state, time_budget, seed=RANDOM_SEED):
     archive = list(seed_archive)
 
     genomes = [
-        heuristic_genome(2.0, 0.0, 0.0, 0.0),   # min-degree
-        heuristic_genome(0.0, 2.0, 0.0, 0.0),   # min-fill
+        heuristic_genome(2.0, 0.0, 0.0, 0.0),
+        heuristic_genome(0.0, 2.0, 0.0, 0.0),
         heuristic_genome(1.0, 1.0, 0.0, 0.0),
         heuristic_genome(0.5, 1.0, 1.0, 0.0),
         heuristic_genome(1.0, 1.0, 0.0, 0.5),
@@ -499,31 +550,18 @@ def neuroevolution(graph, seed_archive, state, time_budget, seed=RANDOM_SEED):
     while len(genomes) < POPULATION_SIZE:
         genomes.append(random_genome(rng))
 
-    print("\nDuke vleresuar popullaten fillestare...", flush=True)
+    print("\n[Neuroevolution] Duke vleresuar popullaten fillestare...", flush=True)
     population = []
     for index, genome in enumerate(genomes):
         individual = evaluate_genome(graph, genome, tie_break, rng, RESTARTS_PER_GENOME)
         population.append(individual)
         archive = pareto_filter(archive + individual["point_items"])
-
-        if individual["point_items"]:
-            own = (
-                f"pika={len(individual['point_items'])}, "
-                f"-HV(individi)={population_score([individual]):.0f}"
-            )
-        else:
-            own = f"u ndal (width > {MAX_DEGREE_CUTOFF})"
-        print(
-            f"Individi {index + 1}: {own}, -HV(arkivi)={archive_score(archive):.0f}, "
-            f"Koha={individual['seconds']:.1f}s",
-            flush=True,
-        )
         checkpoint(archive, state)
 
     population = select_survivors(population, POPULATION_SIZE, rng)
     print(
-        f"\nFillimi: -HV(popullata)={population_score(population):.0f}, "
-        f"-HV(arkivi)={archive_score(archive):.0f}, pika Pareto={len(archive)}",
+        f"Fillimi: -HV(popullata)={population_score(population):.0f}, "
+        f"-HV(arkivi)={archive_score(archive):.0f}, pika={len(archive)}",
         flush=True,
     )
 
@@ -550,7 +588,7 @@ def neuroevolution(graph, seed_archive, state, time_budget, seed=RANDOM_SEED):
 
         print(
             f"Brezi {generation}: -HV(popullata)={population_score(population):.0f}, "
-            f"-HV(arkivi)={archive_score(archive):.0f}, Pika Pareto={len(archive)}, "
+            f"-HV(arkivi)={archive_score(archive):.0f}, "
             f"Koha={time.time() - generation_start:.1f}s",
             flush=True,
         )
@@ -560,62 +598,87 @@ def neuroevolution(graph, seed_archive, state, time_budget, seed=RANDOM_SEED):
 
 
 # =========================================================
-# POLISH: HILL CLIMBING LOKAL
+# POLISH: HILL CLIMBING LOKAL ME HV TE ARKIVIT
 # =========================================================
-def polish(graph, archive, seconds, state, seed=RANDOM_SEED + 1):
+def polish(graph, archive, seconds, state, seed):
     if seconds <= 0 or not archive:
         return archive
 
     rng = random.Random(seed)
     n = len(graph)
     deadline = time.time() + seconds
+    score = archive_score(archive)
+    degree_cache = {}
 
-    pool = {}
+    def get_degrees(key):
+        if key not in degree_cache:
+            if len(degree_cache) > 500:
+                degree_cache.clear()
+            degree_cache[key] = degrees_of_permutation(graph, key)
+        return degree_cache[key]
+
+    # Kontroll: f zyrtar = max(degrees[t:]) per cdo pike te arkivit?
+    mismatches = 0
     for item in archive:
         key = tuple(item["x"][:-1])
-        if key in pool:
-            continue
-        degrees = degrees_of_permutation(graph, key)
-        items = official_items(list(key), degrees)
-        pool[key] = {
-            "degrees": degrees,
-            "hv": hv_official([it["objectives"] for it in items]),
-        }
+        t = item["x"][-1]
+        if max(get_degrees(key)[t:]) != item["objectives"][0]:
+            mismatches += 1
+    use_screen = (mismatches == 0)
+    print(
+        f"\n[Polish] {len(archive)} pika, {seconds:.0f}s. Kontroll f: "
+        f"{mismatches} mospermbajtje, filtrimi={'aktiv' if use_screen else 'joaktiv'}",
+        flush=True,
+    )
 
-    print(f"\nPolish: {len(pool)} permutime fillestare, {seconds}s.", flush=True)
     moves = accepted = 0
+    last_print = time.time()
 
     while time.time() < deadline:
-        parent_key = rng.choice(list(pool))
-        parent = pool[parent_key]
-        degrees = parent["degrees"]
+        parent_item = rng.choice(archive)
+        parent_key = tuple(parent_item["x"][:-1])
+        degrees = get_degrees(parent_key)
 
-        if rng.random() < 0.5:
+        if rng.random() < 0.7:
             top = max(degrees)
             i = rng.choice([p for p, d in enumerate(degrees) if d >= top - 1])
         else:
             i = rng.randrange(n)
-        j = min(n - 1, max(0, i + rng.randint(-POLISH_WINDOW, POLISH_WINDOW)))
+
+        window = rng.choice(POLISH_WINDOWS)
+        j = min(n - 1, max(0, i + rng.randint(-window, window)))
         if i == j:
             continue
 
         child = list(parent_key)
-        child[i], child[j] = child[j], child[i]
-        child_key = tuple(child)
-        if child_key in pool:
-            continue
+        if rng.random() < 0.5:
+            child[i], child[j] = child[j], child[i]
+        else:
+            child.insert(j, child.pop(i))
 
         child_degrees = degrees_of_permutation(graph, child)
-        child_items = official_items(child, child_degrees)
-        child_hv = hv_official([it["objectives"] for it in child_items])
+        child_items = official_items(
+            child, child_degrees, archive if use_screen else None
+        )
         moves += 1
 
-        if child_hv <= parent["hv"]:
-            accepted += 1
-            del pool[parent_key]
-            pool[child_key] = {"degrees": child_degrees, "hv": child_hv}
-            archive = pareto_filter(archive + child_items)
-            checkpoint(archive, state)
+        if child_items:
+            new_archive = pareto_filter(archive + child_items)
+            new_score = archive_score(new_archive)
+            if new_score < score - 1e-9:
+                accepted += 1
+                archive = new_archive
+                score = new_score
+                degree_cache[tuple(child)] = child_degrees
+                checkpoint(archive, state)
+
+        if time.time() - last_print > 120:
+            last_print = time.time()
+            print(
+                f"Polish: {moves} levizje, {accepted} te pranuara, "
+                f"-HV(arkivi)={score:.0f}",
+                flush=True,
+            )
 
     print(f"Polish: {moves} levizje, {accepted} te pranuara.", flush=True)
     return archive
@@ -637,53 +700,31 @@ def load_graph(filename):
 # =========================================================
 # SHTYPJA E REZULTATEVE
 # =========================================================
-def print_results(graph, edge_count, archive, representative,
-                  start_time, graph_name):
-
+def print_results(graph, edge_count, archive, representative, start_time, graph_name):
     n = len(graph)
-
     print("\n" + "=" * 60)
-    print("              NEUROEVOLUTION V2")
+    print("              NEUROEVOLUTION (NATEN)")
     print("                 REZULTATET")
     print("=" * 60)
-
-    print("\n[INFORMACIONET E GRAFIT]")
     print(f"  Grafi                  : {graph_name}")
     print(f"  Numri i kulmeve        : {n}")
     print(f"  Numri i skajeve        : {edge_count}")
-
-    print("\n[REZULTATI PERFUNDIMTAR]")
     print(f"  Numri i zgjidhjeve     : {len(archive)}")
     print(f"  Hypervolume (-HV)      : {archive_score(archive):.0f}")
     print(f"  Koha totale            : {time.time() - start_time:.1f} sekonda")
-
-    print("\n[ZGJIDHJA PERFAQESUESE]")
-    print(f"  f (torso size)         : {representative['objectives'][0]}")
-    print(f"  t (threshold)          : {representative['x'][-1]}")
-    print(f"  Gjatësia e vektorit    : {len(representative['x'])}")
-
     print("\n[PARETO FRONT]")
     print(f"  {'Nr.':<6}{'f (torso size)':<22}{'t (threshold)':<18}")
     print("  " + "-" * 46)
-
-    ordered_archive = sorted(
-        archive,
-        key=lambda x: (
-            x["objectives"][1],
-            x["objectives"][0]
-        )
-    )
-
-    for i, item in enumerate(ordered_archive, start=1):
+    for i, item in enumerate(
+        sorted(archive, key=lambda x: (x["objectives"][1], x["objectives"][0])),
+        start=1,
+    ):
         f, t = item["objectives"]
         print(f"  {i:<6}{f:<22}{t:<18}")
-
     print("\n[FAJLLAT E RUAJTUR]")
     print(f"  Pareto solutions : {out_path(OUTPUT_FILE)}")
     print(f"  Best solution    : {out_path(BEST_OUTPUT_FILE)}")
-
-    print("\n" + "=" * 60)
-    print("              EKZEKUTIMI PERFUNDOI")
+    print(f"  Dorezimi (JSON)  : {out_path(SUBMISSION_FILE)}")
     print("=" * 60)
 
 
@@ -692,12 +733,11 @@ def print_results(graph, edge_count, archive, representative,
 # =========================================================
 if __name__ == "__main__":
     start_time = time.time()
+    deadline = start_time + TOTAL_SECONDS
     graph_file = find_file(GRAPH_FILE)
 
     if graph_file is None:
-        raise FileNotFoundError(
-            f"Nuk u gjet grafi '{GRAPH_FILE}' ne {BASE_DIR}"
-        )
+        raise FileNotFoundError(f"Nuk u gjet grafi '{GRAPH_FILE}' ne {BASE_DIR}")
 
     graph, edge_count = load_graph(graph_file)
 
@@ -708,98 +748,54 @@ if __name__ == "__main__":
     )
 
     n = len(graph)
-
     if n != official.udp.n_nodes or set(graph) != set(range(official.udp.n_nodes)):
-        raise ValueError(
-            "Grafi i torso.py nuk perputhet me graf-in e evaluator-it zyrtar."
-        )
+        raise ValueError("Grafi i torso.py nuk perputhet me graf-in e evaluator-it zyrtar.")
 
-    print("\n" + "=" * 50)
-    print("             GRAPH INFORMATION")
     print("=" * 50)
-    print(f"  Graph file       : {GRAPH_FILE}")
-    print(f"  Vertices         : {n}")
-    print(f"  Edges            : {edge_count}")
-    print(f"  Working folder   : {BASE_DIR}")
-    print(f"  Evaluator        : Official evaluator")
+    print(f"  Graph file : {GRAPH_FILE}  |  Vertices: {n}  |  Edges: {edge_count}")
+    print(f"  Koha totale: {TOTAL_SECONDS / 3600:.1f} ore, seed={RANDOM_SEED}")
     print("=" * 50)
 
-    kernel = copy_graph(graph)
-    changed = True
+    archive = load_seed_items(graph)
+    state = {"best": archive_score(archive) if archive else 0.0}
+    if archive:
+        print(f"\n-HV(zyrtar) nga seeds: {state['best']:.0f} ({len(archive)} pika)", flush=True)
+        save_submission(select_best(archive, MAX_SOLUTIONS))
 
-    while changed:
-        changed = False
-        for v in list(kernel):
-            if v in kernel and len(kernel[v]) <= 2:
-                eliminate_vertex(kernel, v)
-                changed = True
+    cycle = 0
+    while True:
+        remaining = deadline - time.time()
+        if remaining < 300:
+            break
+        cycle += 1
+        print(f"\n######## CIKLI {cycle} (mbeten {remaining / 60:.0f} min) ########", flush=True)
 
-    print(
-        f"\n  Kernel           : {len(kernel)} vertices, "
-        f"{sum(len(a) for a in kernel.values()) // 2} edges"
-    )
+        if remaining > 600:
+            archive = neuroevolution(
+                graph, archive, state,
+                min(NE_CYCLE_SECONDS, remaining - 300),
+                seed=RANDOM_SEED + cycle * 10,
+            )
+            checkpoint(archive, state)
 
-    if QUICK_TEST:
-        print(
-            "\n*** QUICK_TEST=True: prove e shkurter. "
-            "Vendose False per ekzekutim te plote. ***"
+        remaining = deadline - time.time()
+        if remaining < 60:
+            break
+        archive = polish(
+            graph, archive, min(POLISH_CYCLE_SECONDS, remaining), state,
+            seed=RANDOM_SEED + cycle * 10 + 1,
         )
+        checkpoint(archive, state)
 
-    print("\n" + "=" * 50)
-    print("                  SEEDS")
-    print("=" * 50)
-
-    seed_archive = load_seed_items(graph)
-
-    state = {
-        "best": archive_score(seed_archive) if seed_archive else 0.0
-    }
-
-    if seed_archive:
-        print(
-            f"\n-HV(zyrtar) nga seeds: {state['best']:.0f} "
-            f"({len(seed_archive)} pika Pareto)",
-            flush=True,
-        )
-
-    archive = neuroevolution(
-        graph,
-        seed_archive,
-        state,
-        TIME_BUDGET_SECONDS
-    )
-
-    archive = polish(
-        graph,
-        archive,
-        POLISH_SECONDS,
-        state
-    )
-
-    checkpoint(archive, state)
-
-    # Kontroll formati para perfundimit (pa thirrje te reja zyrtare)
     for index, item in enumerate(archive, start=1):
         x = item["x"]
-
         if len(x) != n + 1 or not eshte_permutacion(x[:-1], n):
-            raise ValueError(
-                f"Zgjidhja {index} nuk ka format valid."
-            )
-
+            raise ValueError(f"Zgjidhja {index} nuk ka format valid.")
         if not isinstance(x[-1], int) or not (0 <= x[-1] < n):
-            raise ValueError(
-                f"Threshold i zgjidhjes {index} nuk eshte valid."
-            )
+            raise ValueError(f"Threshold i zgjidhjes {index} nuk eshte valid.")
 
+    top = select_best(archive, MAX_SOLUTIONS)
+    save_submission(top)
     representative = choose_representative(archive)
-
-    # Shtypja e rezultateve perfundimtare
-    print_results(
-        graph,
-        edge_count,
-        archive,
-        representative,
-        start_time,
-        GRAPH_FILE
-    )
+    print_results(graph, edge_count, archive, representative, start_time, GRAPH_FILE)
+    print(f"\nPer dorezim: {len(top)} zgjidhje, -HV={archive_score(top):.0f}")
