@@ -16,14 +16,7 @@ Mund të dorëzohen deri në 20 vektorë për çdo graf. Cilësia e tyre matet m
 
 ## Rezultatet
 
-Të gjitha rezultatet janë verifikuar me vlerësuesin zyrtar `esa_evaluator.py`.
-
-| Grafi | Problemi | Kulme / skaje | -HV | 
-|---|---|---|---|---|
-| easy | `small-graph` | 1357 / 2 280 | **-1 828 612**
-| medium | `medium-graph` | 1399 / 13 799 | **-1 624 683**
-| hard | `large-graph` | 2426 / 253 895 | **-5 421 930** 
-
+Të gjitha rezultatet janë kontrolluar me vlerësuesin zyrtar esa_evaluator.py. Për grafin easy arrita -1,828,612, afër top score-it -1,829,919. Për medium arrita -1,624,683, ndërsa për hard -5,421,930, ku top score është -5,493,062. Te hard rezultati u përmirësua shumë (nga -4.99M) kur zbulova që grafi përbëhet nga tri klika të mëdha, dhe te easy dhe medium zgjidhjet e neuroevolution-it u përmirësuan me kërkim lokal dhe min-degree.
 ## Qasja për secilin graf
 
 ### Hard: struktura e klikave
